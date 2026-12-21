@@ -100,6 +100,17 @@ class Extension extends PuppeteerRunnerExtension {
   async beforeAllSteps(flow: UserFlow) {
     await super.beforeAllSteps(flow);
 
+    // Puppeteer 26 also reports "tab" targets and prerendered pages. Replay
+    // finds the tab of a step by URL alone, and a prerendered page has no page
+    // object, so match only the page target of a tab, as Puppeteer's docs do.
+    const waitForTarget = this.browser.waitForTarget.bind(this.browser);
+    this.browser.waitForTarget = (predicate, options) =>
+      waitForTarget(
+        async (t) =>
+          t.type() === 'page' && !t.subtype() && (await predicate(t)),
+        options,
+      );
+
     console.log(`Replaying flow '${flow.title}'`);
 
     if (!this.videoStartTime) {
