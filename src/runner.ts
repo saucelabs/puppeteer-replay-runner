@@ -13,40 +13,14 @@ import puppeteer, {
 } from 'puppeteer';
 
 // Puppeteer 26 makes ElementHandle.click() throw when another element covers
-// the click point. @puppeteer/replay's locator retries that every 100 ms until
-// the step timeout, then reports only "Timed out after waiting …ms", so
-// recordings that passed on Puppeteer 25 would fail without saying why.
-// Until shortly before the step times out, keep Puppeteer 26's check, so an
-// overlay that goes away (a spinner, toast or animation) is waited out and the
-// right element gets the click. After that, click whatever is on top, as
-// Puppeteer 25 did, and log it. Extension.runStep sets the deadline per step.
-// Revisit when bumping Puppeteer: https://github.com/puppeteer/puppeteer/issues/15965
-let coveredClickDeadline: number | undefined;
-
-// How long a click waits for a covering element to go away: most of the step
-// timeout, leaving time for the click itself.
-function coveredClickWait(stepTimeout: number) {
-  return Math.max(stepTimeout - 1000, stepTimeout / 2);
-}
-
+// the click point, and @puppeteer/replay's locator then retries the click until
+// the step times out. Click whatever is on top instead, as Puppeteer 25 did.
 const originalClick = ElementHandle.prototype.click;
-ElementHandle.prototype.click = async function (
+ElementHandle.prototype.click = function (
   this: ElementHandle,
   options: Readonly<ClickOptions> = {},
 ) {
-  try {
-    return await originalClick.call(this, options);
-  } catch (e) {
-    const covered =
-      e instanceof Error && e.message.startsWith('Node is covered by');
-    if (!covered || Date.now() < (coveredClickDeadline ?? 0)) {
-      throw e;
-    }
-    console.warn(
-      `${e.message}; clicking the covering element, as Puppeteer 25 did.`,
-    );
-    return originalClick.call(this, { ...options, checkCoverage: false });
-  }
+  return originalClick.call(this, { checkCoverage: false, ...options });
 };
 
 type UserFlow = Schema.UserFlow;
@@ -125,6 +99,7 @@ class Extension extends PuppeteerRunnerExtension {
 
   async beforeAllSteps(flow: UserFlow) {
     await super.beforeAllSteps(flow);
+
     console.log(`Replaying flow '${flow.title}'`);
 
     if (!this.videoStartTime) {
@@ -144,17 +119,12 @@ class Extension extends PuppeteerRunnerExtension {
 
     const startTime = Date.now();
     this.runningStep = { index: ++this.stepCounter, step, startTime };
-    // Same timeout @puppeteer/replay uses for the step.
-    const stepTimeout = step.timeout || flow?.timeout || this.timeout;
-    coveredClickDeadline = startTime + coveredClickWait(stepTimeout);
 
     let err: Error | undefined;
     try {
       await super.runStep(step, flow);
     } catch (e) {
       err = toError(e);
-    } finally {
-      coveredClickDeadline = undefined;
     }
 
     const screenshot = await this.screenshot();
