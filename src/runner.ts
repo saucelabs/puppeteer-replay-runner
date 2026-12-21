@@ -6,7 +6,22 @@ import {
 } from '@puppeteer/replay';
 import { Schema } from '@puppeteer/replay';
 import fs from 'fs';
-import puppeteer, { SupportedBrowser } from 'puppeteer';
+import puppeteer, {
+  ClickOptions,
+  ElementHandle,
+  SupportedBrowser,
+} from 'puppeteer';
+
+// Puppeteer 26 makes ElementHandle.click() throw when another element covers
+// the click point, and @puppeteer/replay's locator then retries the click until
+// the step times out. Click whatever is on top instead, as Puppeteer 25 did.
+const originalClick = ElementHandle.prototype.click;
+ElementHandle.prototype.click = function (
+  this: ElementHandle,
+  options: Readonly<ClickOptions> = {},
+) {
+  return originalClick.call(this, { checkCoverage: false, ...options });
+};
 
 type UserFlow = Schema.UserFlow;
 type Step = Schema.Step;
@@ -84,6 +99,18 @@ class Extension extends PuppeteerRunnerExtension {
 
   async beforeAllSteps(flow: UserFlow) {
     await super.beforeAllSteps(flow);
+
+    // Puppeteer 26 also reports "tab" targets and prerendered pages. Replay
+    // finds the tab of a step by URL alone, and a prerendered page has no page
+    // object, so match only the page target of a tab, as Puppeteer's docs do.
+    const waitForTarget = this.browser.waitForTarget.bind(this.browser);
+    this.browser.waitForTarget = (predicate, options) =>
+      waitForTarget(
+        async (t) =>
+          t.type() === 'page' && !t.subtype() && (await predicate(t)),
+        options,
+      );
+
     console.log(`Replaying flow '${flow.title}'`);
 
     if (!this.videoStartTime) {
